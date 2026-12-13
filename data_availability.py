@@ -5,6 +5,7 @@ import streamlit as st
 import plotly.graph_objects as go
 
 from src.ui import show_table
+from urllib.parse import quote
 
 
 # =============================================================================
@@ -188,12 +189,16 @@ def render_location_list(locations):
 
         # Web link
         if location.lower().startswith(
-            (
-                "http://",
-                "https://",
-            )
+            ("http://", "https://")
         ):
-            st.markdown(f"[Open location ↗]({location})")
+            safe_url = quote(
+                location,
+                safe=":/?#[]@!$&'*+,;=%~-._"
+            )
+
+            st.markdown(
+                f"[Open location ↗](<{safe_url}>)"
+            )
 
         # Domino / filesystem path
         else:
@@ -201,7 +206,6 @@ def render_location_list(locations):
 
         if i < len(locations):
             st.markdown("")
-
 
 def render_location_asset(title, status, locations):
     """
@@ -583,7 +587,11 @@ def render(filtered, data):
     sap_available = count_studies_with_asset(df, "SAP")
     protocol_available = count_studies_with_asset(df, "Protocol")
 
-    c1, c2, c3, c4, c5, c6, c7, c8, c9, c10 = st.columns(10)
+    # First KPI row
+    c1, c2, c3, c4, c5 = st.columns(5)
+
+    # Second KPI row
+    c6, c7, c8, c9, c10 = st.columns(5)
 
     c1.metric(
         "Studies",
