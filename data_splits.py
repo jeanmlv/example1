@@ -73,6 +73,38 @@ def unique_count(df, col):
     )
 
 
+def canonical_names(series):
+    return clean(series).str.upper().replace({
+        "UNIFI JR": "UNIFI-JR", "FIGARO UC1": "FIGARO UC 301",
+        "FIGARO UC2": "FIGARO UC 302", "ANTHEM-UC": "ANTHEM",
+    })
+
+
+def classify_splits(s):
+    s = s.copy()
+    s["Percent"] = pd.to_numeric(s["Split %"], errors="coerce") * 100
+    for col in ("Phase", "Modeling Context"):
+        if col not in s:
+            s[col] = ""
+        s[col] = clean(s[col])
+    s["Modeling Context"] = s["Modeling Context"].replace("", "Not specified")
+    s["Chart Study"] = canonical_names(s["Study Name"])
+    for col in ("Phase", "Modeling Context"):
+        mask = s[col].ne("") & s[col].ne("Not specified")
+        s.loc[mask, "Chart Study"] += " | " + s.loc[mask, col]
+    # A split file identifies the scheme; do not infer modeling purpose.
+    file = clean(s["Split File"]) if "Split File" in s else pd.Series("", index=s.index)
+    keys = list(zip(canonical_names(s["Study Name"]), s["Phase"], s["Modeling Context"], file))
+    types = clean(s["Split Type"]).str.casefold()
+    tv_keys = {k for k, t in zip(keys, types) if t in {"train", "validation", "train/val/test"}}
+    is_tv = pd.Series([k in tv_keys for k in keys], index=s.index)
+    planned = s[is_tv & types.isin(["train", "validation", "test", "test set"]) & s["Percent"].notna()].copy()
+    planned["Chart Split"] = clean(planned["Split Type"]).str.casefold().map({"train":"Train", "validation":"Validation", "test":"Test", "test set":"Test"})
+    cv = s[~is_tv & types.isin(["cv fold", "test set", "holdout set"]) & s["Percent"].notna()].copy()
+    entire = s[types.eq("entire trial") & s["Percent"].notna()].copy()
+    return planned, cv, entire
+
+
 def scope(df, studies):
 
     if (
@@ -83,13 +115,11 @@ def scope(df, studies):
         return df
 
     allowed = (
-        clean(studies["Study Name"])
-        .str.upper()
+        canonical_names(studies["Study Name"])
     )
 
     return df[
-        clean(df["Study Name"])
-        .str.upper()
+        canonical_names(df["Study Name"])
         .isin(allowed)
     ].copy()
 
@@ -402,103 +432,27 @@ def render(filtered, data):
         }.issubset(s)
     ):
 
-        # ----------------------------------------------------
-        # TRAIN / VALIDATION / TEST
-        # ----------------------------------------------------
-
-        planned = s[
-            s["Split Type"].isin(
-                [
-                    "Train",
-                    "Validation",
-                    "Test",
-                ]
-            )
-        ].copy()
-
-        planned["Percent"] = (
-            pd.to_numeric(
-                planned["Split %"],
-                errors="coerce",
-            ) * 100
-        )
-
-        if not planned.empty:
-
-            st.caption(
-                "Configured Train / Validation / Test "
-                "proportions; not observed patient counts."
-            )
-
-            fig = px.bar(
-                planned,
-                x="Percent",
-                y="Study Name",
-                color="Split Type",
-                orientation="h",
-                barmode="stack",
-                category_orders={
-                    "Split Type": [
-                        "Train",
-                        "Validation",
-                        "Test",
-                    ]
-                },
-                color_discrete_map=COLORS,
-                height=max(
-                    300,
-                    35 * planned[
-                        "Study Name"
-                    ].nunique() + 90,
-                ),
-            )
-
+        planned, cv, entire = classify_splits(s)
+        for frame, heading, color_col, palette in [
+            (planned, "Train / Validation / Test", "Chart Split", COLORS),
+            (cv, "Cross-validation & Holdout", "Split Label", cv_label_colors(cv["Split Label"])),
+            (entire, "Entire Trial Holdout", "Split Label", {"hold-out": CV_HOLDOUT_COLOR, "holdout": CV_HOLDOUT_COLOR}),
+        ]:
+            if frame.empty:
+                continue
+            st.subheader(heading)
+            st.caption("Recorded proportions; not verified patient-level assignments.")
+            totals = frame.groupby("Chart Study")["Percent"].sum()
+            if ((totals - 100).abs() > 0.2).any():
+                st.warning("Some recorded proportions do not sum to 100%; review split definitions.")
+            fig = px.bar(frame, x="Percent", y="Chart Study", color=color_col,
+                         orientation="h", barmode="stack", color_discrete_map=palette,
+                         hover_data=[c for c in ["Phase", "Modeling Context", "Patients", "Videos", "Notes", "Split File"] if c in frame],
+                         height=max(280, 42 * frame["Chart Study"].nunique() + 100))
+            fig.update_xaxes(range=[0, max(100, float(totals.max()))])
             chart(fig)
-
-        # ----------------------------------------------------
-        # CROSS-VALIDATION & HOLDOUT
-        # ----------------------------------------------------
-
-        cv = s[
-            s["Split Type"].isin(
-                [
-                    "CV Fold",
-                    "Test set",
-                    "Holdout set",
-                ]
-            )
-        ].copy()
-
-        cv["Percent"] = (
-            pd.to_numeric(
-                cv["Split %"],
-                errors="coerce",
-            ) * 100
-        )
-
-        if not cv.empty:
-
-            st.subheader(
-                "Cross-validation & Holdout"
-            )
-
-            fig = px.bar(
-                cv,
-                x="Percent",
-                y="Study Name",
-                color="Split Label",
-                orientation="h",
-                barmode="stack",
-                color_discrete_map=cv_label_colors(
-                    s.loc[
-                        s["Split Type"].isin(["CV Fold", "Test set", "Holdout set"]),
-                        "Split Label",
-                    ]
-                ),
-                height=280,
-            )
-
-            chart(fig)
+            if heading == "Entire Trial Holdout":
+                show_table(frame.drop(columns=["Chart Study", "Percent"]), key="entire_trial_holdout")
 
     # ========================================================
     # OBSERVED DATASET DISTRIBUTION
@@ -676,6 +630,13 @@ def render(filtered, data):
         key="split_roles",
     )
 
+    for field in ("Phase", "Modeling Context"):
+        if field in s:
+            values = clean(s[field]).replace("", "Not specified")
+            choices = st.multiselect(field + " (definitions only)", sorted(values.unique()), key="split_filter_" + field)
+            if choices:
+                s = s.loc[values.isin(choices)]
+
     # Local filters affect explorer tables only.
     # Integrity checks retain the full selected study scope.
 
@@ -765,15 +726,8 @@ def render(filtered, data):
 
         if "Split Type" in s:
 
-            cv_records = s[
-                s["Split Type"].isin(
-                    [
-                        "CV Fold",
-                        "Test set",
-                        "Holdout set",
-                    ]
-                )
-            ]
+            _, cv_records, _ = classify_splits(s)
+            cv_records = cv_records.drop(columns=["Chart Study", "Percent"])
 
             show_table(
                 cv_records,
