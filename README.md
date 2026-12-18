@@ -7,6 +7,10 @@
 
 <img width="1919" height="517" alt="image" src="https://github.com/user-attachments/assets/f18938f5-b4d0-4229-bbad-f666b185e234" />
 
+Hi Lev! I just double-checked both GRAVITI loads available in Domino (load-2492 and load-2952), and they both contain only ADaM datasets. I couldn’t find any SDTM datasets on our end either.
+
+I can also check with the team to see if we ever requested or received them separately.
+
 
 
 
